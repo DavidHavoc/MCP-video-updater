@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "social-upload": {
+      "command": "/ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}

@@ -2,6 +2,7 @@
 name = "social-upload-mcp"
 version = "0.1.0"
 description = "Local FastMCP stdio server and CLI that publishes YouTube Shorts, Instagram Reels and TikTok videos through the browser uploaders of dreammis/social-auto-upload."
+readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = { text = "MIT" }
 dependencies = [
