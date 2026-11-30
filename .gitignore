@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+
+# macOS
+.DS_Store
+
+# Local agent state and scratch space
+.agents/
+.local/
+
+# Secrets: browser sessions and cookies must never be committed
+*.session.json
+sessions/
+cookies/
+*.storage_state.json
