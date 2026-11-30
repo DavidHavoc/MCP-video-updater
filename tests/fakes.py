@@ -298,6 +298,10 @@ class FakeTikTokLocator:
                 page.url = TK_CONTENT_URL
 
     async def get_attribute(self, name: str):
+        if self.kind == "post" and name == "disabled":
+            if self.page.scenario.upload_hang:
+                await asyncio.sleep(FOREVER)
+            return None
         return self.page.rows[self.index or 0][0]
 
     async def inner_text(self) -> str:
@@ -328,7 +332,6 @@ class FakeTikTokPage:
         self.post_clicks = 0
         self.post_now_clicks = 0
         self.modal_visible = False
-        self.upload_checked = False
         self.closed = False
         self.brought_to_front = 0
         # Real Studio can mount the table before its rows: count() does not wait, wait_for() does.
@@ -388,9 +391,11 @@ def build_tiktok_module(scenario: TikTokScenario) -> types.ModuleType:
             mod.INSTANCES.append(self)
 
         async def detect_upload_status(self, page):
-            if mod.SCENARIO.upload_hang:
-                await asyncio.sleep(FOREVER)
-            page.upload_checked = True
+            try:
+                await self.locator_base.locator('div.button-group > button >> text=Post').get_attribute('disabled')
+            except asyncio.CancelledError:
+                # The pinned uploader swallows cancellation and can then see the upload finish.
+                pass
 
         async def click_publish(self, page):
             # Mirrors the upstream loop: re-clicks Post until TikTok redirects.
