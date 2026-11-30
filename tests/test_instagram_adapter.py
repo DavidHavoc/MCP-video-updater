@@ -106,6 +106,39 @@ class InstagramTests(InstagramAdapterTestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("2200", result["message"])
 
+    def test_submitting_journaled_before_share_click(self):
+        phases_at_share = []
+
+        def at_share(uploader):
+            record = json.loads(self.env.journal_files()[0].read_text())
+            phases_at_share.append((record["phase"], record["submitted"]))
+
+        self.fake.instagram_module.SHARE_HOOK = at_share
+        result = self.publish()
+        self.assertEqual(result["status"], "published", result["message"])
+        self.assertEqual(phases_at_share, [("submitting", True)])
+        record = json.loads(self.env.journal_files()[0].read_text())
+        submitting = [h for h in record["history"] if h["phase"] == "submitting"]
+        self.assertEqual(len(submitting), 1)
+        self.assertIn("submission_unknown", submitting[0]["note"])
+
+    def test_unknown_result_status_unconfirmed(self):
+        self.scenario.mode = "unknown_status"
+        result = self.publish()
+        self.assertEqual(result["status"], "unconfirmed", result["message"])
+        self.assertFalse(result["retry_safe"])
+        self.assertTrue(result["submitted"])
+        self.assertIn("share_pending", result["message"])
+        self.assertEqual(self.uploader.upload_calls, 1)
+
+    def test_missing_result_file_failed(self):
+        self.scenario.mode = "missing_file"
+        result = self.publish()
+        self.assertEqual(result["status"], "failed", result["message"])
+        self.assertTrue(result["retry_safe"])
+        self.assertFalse(result["submitted"])
+        self.assertIn("upstream result file status: missing", result["verification"]["evidence"])
+
     def test_session_save_failure_after_confirmation_published(self):
         self.scenario.mode = "save_session_fail"
         result = self.publish()

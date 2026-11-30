@@ -1,4 +1,5 @@
 import importlib
+import asyncio
 import io
 import os
 import sys
@@ -95,6 +96,40 @@ class UpstreamBridgeTests(unittest.TestCase):
                 print("runtime noise")
         self.assertEqual(fake_stdout.getvalue(), "")
         self.assertEqual(fake_stderr.getvalue(), "runtime noise\n")
+
+    def test_overlapping_stdout_scopes_exit_out_of_order(self):
+        fake_stdout, fake_stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(fake_stdout), redirect_stderr(fake_stderr):
+            first = upstream.stdout_to_stderr()
+            second = upstream.stdout_to_stderr()
+            first.__enter__()
+            second.__enter__()
+            first.__exit__(None, None, None)  # A leaves while B is still running
+            print("noise while B runs")
+            self.assertIs(sys.stdout, fake_stderr)
+            second.__exit__(None, None, None)
+            self.assertIs(sys.stdout, fake_stdout)
+        self.assertEqual(fake_stdout.getvalue(), "")
+        self.assertEqual(fake_stderr.getvalue(), "noise while B runs\n")
+
+    def test_concurrent_tasks_keep_stdout_redirected(self):
+        fake_stdout, fake_stderr = io.StringIO(), io.StringIO()
+
+        async def call(enter_delay, hold):
+            await asyncio.sleep(enter_delay)
+            with upstream.stdout_to_stderr():
+                await asyncio.sleep(hold)
+                print(f"noise {enter_delay}")
+
+        async def main():
+            # Task A enters first and exits first; B is still printing after A left.
+            await asyncio.gather(call(0.0, 0.02), call(0.01, 0.05))
+
+        with redirect_stdout(fake_stdout), redirect_stderr(fake_stderr):
+            asyncio.run(main())
+            self.assertIs(sys.stdout, fake_stdout)
+        self.assertEqual(fake_stdout.getvalue(), "")
+        self.assertEqual(sorted(fake_stderr.getvalue().splitlines()), ["noise 0.0", "noise 0.01"])
 
 
 class LoguruSinkTests(unittest.TestCase):

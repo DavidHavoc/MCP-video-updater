@@ -11,7 +11,9 @@ caption entry. Three methods are overridden in a subclass:
   clicked exactly once; TikTok's "Continue to post?" dialog is answered with
   "Post now" at most once.
 * ``get_last_video_id``: never raises, and accepts the newest content row
-  only when it shows this caption.
+  only when it shows this caption and its video id is new: it was not in the
+  content list read in a second tab just before the Post click, and no
+  earlier submission in the journal recorded it.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from urllib.parse import urljoin
 
 from .. import upstream
 from ..config import Settings
-from ..journal import SubmissionTracker
+from ..journal import Journal, SubmissionTracker
 from ..models import AdapterOutcome, NotSubmittedError, SubmissionUnconfirmedError
 from ..validation import PreparedPost
 
@@ -40,6 +42,9 @@ POST_BUTTON_WAIT_SEC = 60.0
 CONFIRM_WINDOW_SEC = 180.0
 POLL_INTERVAL_SEC = 1.0
 TABLE_WAIT_MS = 30_000
+SNAPSHOT_WAIT_MS = 30_000
+SNAPSHOT_MAX_ROWS = 30
+NEW_ROW_WAIT_SEC = 30.0
 UPLOAD_PHASE_SHARE = 0.6
 TITLE_MATCH_CHARS = 30
 
@@ -48,6 +53,20 @@ _VIDEO_ID_RE = re.compile(r"video/(\d+)")
 
 def _norm(text: str) -> str:
     return " ".join(str(text).split()).casefold()
+
+
+def _video_id(href: str | None) -> str | None:
+    match = _VIDEO_ID_RE.search(href or "")
+    return match.group(1) if match else None
+
+
+def journal_tiktok_post_ids(settings: Settings) -> set[str]:
+    """TikTok post ids already recorded by earlier submissions."""
+    ids: set[str] = set()
+    for record in Journal(settings).list_records(limit=None):
+        if record.get("platform") == "tiktok" and record.get("post_id"):
+            ids.add(str(record["post_id"]))
+    return ids
 
 
 def make_tiktok_class(base: type) -> type:
@@ -62,6 +81,9 @@ def make_tiktok_class(base: type) -> type:
         mcp_redirect_seen: bool = False
         mcp_post_clicks: int = 0
         mcp_post_now_clicks: int = 0
+        # Video ids listed in TikTok Studio before the Post click; None if they could not be read.
+        mcp_existing_ids: set[str] | None = None
+        mcp_journal_ids: frozenset[str] = frozenset()
 
         def _evidence(self, text: str) -> None:
             if self.mcp_tracker is not None:
@@ -119,9 +141,43 @@ def make_tiktok_class(base: type) -> type:
                     self._evidence(f"'Post now' click raised {type(exc).__name__}: {exc}")
                 return
 
+        async def _snapshot_existing_posts(self, page) -> None:
+            """Read the content list in a second tab before Post (read-only, never fatal)."""
+            snapshot = None
+            try:
+                snapshot = await page.context.new_page()
+                await snapshot.goto(CONTENT_URL_PREFIX, wait_until="domcontentloaded", timeout=SNAPSHOT_WAIT_MS)
+                await snapshot.wait_for_selector(TABLE_SELECTOR, timeout=SNAPSHOT_WAIT_MS)
+                links = snapshot.locator(ROW_LINK_SELECTOR)
+                count = min(await links.count(), SNAPSHOT_MAX_ROWS)
+                ids: set[str] = set()
+                for index in range(count):
+                    video_id = _video_id(await links.nth(index).get_attribute("href"))
+                    if video_id:
+                        ids.add(video_id)
+                self.mcp_existing_ids = ids
+                self._evidence(f"TikTok Studio listed {len(ids)} existing post(s) before the Post click")
+            except Exception as exc:
+                self.mcp_existing_ids = None
+                self._evidence(
+                    f"could not read existing TikTok Studio posts before the Post click ({type(exc).__name__}); "
+                    "the post URL will not be reported"
+                )
+            finally:
+                if snapshot is not None:
+                    try:
+                        await snapshot.close()
+                    except Exception:
+                        pass
+                try:
+                    await page.bring_to_front()
+                except Exception:
+                    pass
+
         async def click_publish(self, page):
             button = self.locator_base.locator(POST_BUTTON_SELECTOR).nth(0)
             await self._wait_post_button(button)
+            await self._snapshot_existing_posts(page)
             self.mcp_tracker.mark_submitting("clicking TikTok Post")
             self.mcp_post_clicks += 1
             await button.click()
@@ -142,30 +198,53 @@ def make_tiktok_class(base: type) -> type:
                 "the single Post click"
             )
 
+        async def _read_first_row(self, page) -> tuple[str | None, str]:
+            links = page.locator(ROW_LINK_SELECTOR)
+            if not await links.count():
+                return None, ""
+            href = await links.nth(0).get_attribute("href")
+            row_text = await page.locator(ROW_SELECTOR).nth(0).inner_text()
+            return href, row_text
+
         async def get_last_video_id(self, page):
+            if self.mcp_existing_ids is None:
+                self._evidence("post URL not looked up: no list of existing posts from before the Post click")
+                return None
             try:
                 await page.wait_for_selector(TABLE_SELECTOR, timeout=TABLE_WAIT_MS)
-                links = page.locator(ROW_LINK_SELECTOR)
-                if not await links.count():
-                    self._evidence("TikTok Studio content table has no rows")
-                    return None
-                href = await links.nth(0).get_attribute("href")
-                row_text = await page.locator(ROW_SELECTOR).nth(0).inner_text()
             except Exception as exc:
                 self._evidence(f"TikTok Studio content table not read ({type(exc).__name__})")
                 return None
             expected = _norm(self.mcp_title)[:TITLE_MATCH_CHARS]
-            if not expected or expected not in _norm(row_text):
-                self._evidence("newest row did not match caption")
-                return None
-            match = _VIDEO_ID_RE.search(href or "")
-            if not match:
-                self._evidence(f"newest row link has no video id: {href!r}")
-                return None
-            self.mcp_post_id = match.group(1)
-            self.mcp_post_url = urljoin(TIKTOK_BASE_URL, href)
-            self._evidence(f"newest TikTok Studio row matches the caption: {self.mcp_post_url}")
-            return self.mcp_post_id
+            known = set(self.mcp_existing_ids) | set(self.mcp_journal_ids)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + NEW_ROW_WAIT_SEC
+            reason = "TikTok Studio content table has no rows"
+            # The redirect can land before the new post is listed: poll until a new row shows up.
+            while True:
+                try:
+                    href, row_text = await self._read_first_row(page)
+                except Exception as exc:
+                    self._evidence(f"TikTok Studio content table not read ({type(exc).__name__})")
+                    return None
+                video_id = _video_id(href)
+                if href is None:
+                    reason = "TikTok Studio content table has no rows"
+                elif not video_id:
+                    reason = f"newest row link has no video id: {href!r}"
+                elif video_id in known:
+                    reason = f"newest row {video_id} already existed before this submission"
+                elif not expected or expected not in _norm(row_text):
+                    reason = "newest row did not match caption"
+                else:
+                    self.mcp_post_id = video_id
+                    self.mcp_post_url = urljoin(TIKTOK_BASE_URL, href)
+                    self._evidence(f"newest TikTok Studio row is new and matches the caption: {self.mcp_post_url}")
+                    return video_id
+                if loop.time() >= deadline:
+                    self._evidence(reason)
+                    return None
+                await asyncio.sleep(POLL_INTERVAL_SEC)
 
     return McpTiktokVideo
 
@@ -186,6 +265,7 @@ async def run(
     app.mcp_settings = settings
     app.mcp_tracker = tracker
     app.mcp_title = prepared.title
+    app.mcp_journal_ids = frozenset(journal_tiktok_post_ids(settings))
 
     account = session_file.stem
     try:
@@ -214,7 +294,7 @@ async def run(
             confirmed=True,
             post_url=app.mcp_post_url,
             post_id=app.mcp_post_id,
-            method=method + "; URL from the newest content row matching the caption",
+            method=method + "; URL from the newest content row, new since the Post click and matching the caption",
             message=f"Published on TikTok: {app.mcp_post_url}",
         )
     return AdapterOutcome(

@@ -8,8 +8,14 @@ module globals for the duration of one call (restored in ``finally``):
 * ``set_init_script``: also registers a response listener that reads the
   ``videoId`` from the ``/youtubei/v1/upload/createvideo`` response;
 * ``_click_if_present``: for ``#done-button`` only, journals phase
-  'submitting' before the click, refuses any second click, and reads the
-  video link from the post-publish dialog before upstream closes it.
+  'submitting' before the click, refuses any second click, then waits for
+  the post-publish "Video published" dialog and reads the video link inside
+  it before upstream closes it.
+
+The post-publish dialog is the confirmation. The ``createvideo`` id and the
+Studio side-panel link exist from the start of the upload (the draft has an
+id before Publish), so on their own they only identify the video; without the
+dialog the result is unconfirmed.
 """
 
 from __future__ import annotations
@@ -29,10 +35,15 @@ from ..validation import PreparedPost
 MODULE = "uploader.youtube_uploader.main"
 DONE_SELECTOR = "#done-button"
 LINK_SELECTOR = "a[href*='youtu.be'], a[href*='/shorts/'], a[href*='watch?v=']"
+# Shown by YouTube Studio only after Publish: the "Video published" share dialog, or the
+# "still processing" dialog when YouTube will publish once processing finishes.
+PUBLISHED_DIALOG_SELECTOR = "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog"
 CREATE_VIDEO_PATH = "/youtubei/v1/upload/createvideo"
-LINK_WAIT_MS = 15_000
+PUBLISHED_DIALOG_WAIT_MS = 30_000
+LINK_WAIT_MS = 5_000
 RESPONSE_SETTLE_SEC = 5.0
 SHORTS_URL = "https://www.youtube.com/shorts/{}"
+STUDIO_VIDEO_URL = "https://studio.youtube.com/video/{}/edit"
 MAX_LOG_EVIDENCE = 8
 
 _ID = r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])"
@@ -79,6 +90,7 @@ class _Capture:
     def __init__(self) -> None:
         self.done_attempted = False
         self.done_clicked: bool | None = None
+        self.published_dialog: bool = False
         self.link_href: str | None = None
         self.response_video_id: str | None = None
         self.log_lines: list[str] = []
@@ -211,7 +223,19 @@ async def run(
             return clicked
         tracker.add_evidence(f"YouTube Studio Publish/Save ({DONE_SELECTOR}) clicked")
         try:
-            link = page.locator(LINK_SELECTOR).first
+            dialog = page.locator(PUBLISHED_DIALOG_SELECTOR).first
+            await dialog.wait_for(state="visible", timeout=PUBLISHED_DIALOG_WAIT_MS)
+        except Exception as exc:
+            tracker.add_evidence(
+                f"no 'Video published' dialog within {PUBLISHED_DIALOG_WAIT_MS // 1000} s after the "
+                f"Publish click ({type(exc).__name__})"
+            )
+            return clicked
+        capture.published_dialog = True
+        tracker.add_evidence("YouTube Studio 'Video published' dialog appeared")
+        try:
+            # Scoped to the dialog: the upload dialog side panel shows a video link before Publish.
+            link = dialog.locator(LINK_SELECTOR).first
             await link.wait_for(state="visible", timeout=LINK_WAIT_MS)
             capture.link_href = await link.get_attribute("href")
             tracker.add_evidence(f"publish dialog link: {capture.link_href}")
@@ -278,10 +302,28 @@ async def run(
     if error is not None:
         tracker.add_evidence(f"upstream raised after the Publish click: {type(error).__name__}: {error}")
     video_id, sources = _choose_video_id(capture, tracker)
+
+    if not capture.published_dialog:
+        message = (
+            "Publish was clicked but YouTube Studio's 'Video published' dialog did not appear within "
+            f"{PUBLISHED_DIALOG_WAIT_MS // 1000} s, so publishing is not confirmed (YouTube may have shown "
+            "an error or kept the upload dialog open)."
+        )
+        if video_id:
+            message += (
+                f" The video id of this upload is {video_id} (from {', '.join(sources)}); check its "
+                f"visibility at {STUDIO_VIDEO_URL.format(video_id)}."
+            )
+        if error is not None:
+            raise SubmissionUnconfirmedError(message) from error
+        return AdapterOutcome(
+            confirmed=False, post_id=video_id, method="YouTube Studio Publish click", message=message,
+        )
+
     if not video_id:
         message = (
-            "Publish was clicked but no video id was found in the publish dialog, the createvideo "
-            "response or the upstream log."
+            "Publish was clicked and the 'Video published' dialog appeared, but no video id was found "
+            "in the dialog, the createvideo response or the upstream log."
         )
         if error is not None:
             raise SubmissionUnconfirmedError(message) from error
@@ -292,7 +334,8 @@ async def run(
         confirmed=True,
         post_url=post_url,
         post_id=video_id,
-        method="YouTube Studio Publish click returned True; video id from " + " and ".join(sources),
+        method="YouTube Studio 'Video published' dialog after the Publish click; video id from "
+        + " and ".join(sources),
         evidence=[f"video id {video_id} from: {', '.join(sources)}"],
         message=f"Published on YouTube Shorts: {post_url}",
     )

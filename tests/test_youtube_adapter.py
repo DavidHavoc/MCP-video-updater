@@ -55,18 +55,62 @@ class YouTubeOutcomeTests(YouTubeAdapterTestCase):
         self.assertEqual(result["status"], "published", result["message"])
         self.assertEqual(result["post_url"], f"https://www.youtube.com/shorts/{VIDEO_ID}")
         self.assertEqual(result["post_id"], VIDEO_ID)
+        self.assertIn("'Video published' dialog", result["verification"]["method"])
         self.assertIn("publish dialog link", result["verification"]["method"])
         self.assertEqual(self.done_clicks(), 1)
         self.assert_globals_restored()
         self.assertEqual(self.fake.imports, ["uploader.youtube_uploader.main"])
 
-    def test_createvideo_response_only_published(self):
+    def test_published_dialog_with_createvideo_id_published(self):
         self.scenario.createvideo_id = VIDEO_ID
         result = self.publish()
         self.assertEqual(result["status"], "published", result["message"])
         self.assertEqual(result["post_url"], f"https://www.youtube.com/shorts/{VIDEO_ID}")
         self.assertIn("createvideo response", result["verification"]["method"])
+        self.assertIn("YouTube Studio 'Video published' dialog appeared", result["verification"]["evidence"])
         self.assertNotIn("zzzzzzzzzzz", json.dumps(result))  # other youtubei responses ignored
+
+    def test_createvideo_id_without_published_dialog_unconfirmed(self):
+        # The createvideo id exists from the start of the upload, so it is not confirmation.
+        self.scenario.createvideo_id = VIDEO_ID
+        self.scenario.published_dialog = False
+        result = self.publish()
+        self.assertEqual(result["status"], "unconfirmed", result["message"])
+        self.assertFalse(result["retry_safe"])
+        self.assertIsNone(result["post_url"])
+        self.assertEqual(result["post_id"], VIDEO_ID)
+        self.assertIn("'Video published' dialog did not appear", result["message"])
+        self.assertIn(f"https://studio.youtube.com/video/{VIDEO_ID}/edit", result["message"])
+        self.assertEqual(self.done_clicks(), 1)
+        self.assert_globals_restored()
+
+    def test_side_panel_link_before_publish_is_not_confirmation(self):
+        # The upload dialog shows a video link before Publish; without the published dialog
+        # that link must not turn the click into 'published'.
+        self.scenario.side_panel_href = f"https://youtu.be/{VIDEO_ID}"
+        self.scenario.published_dialog = False
+        result = self.publish()
+        self.assertEqual(result["status"], "unconfirmed", result["message"])
+        self.assertIsNone(result["post_url"])
+        self.assertNotIn("publish dialog link", json.dumps(result["verification"]))
+        self.assertEqual(self.done_clicks(), 1)
+
+    def test_side_panel_link_ignored_when_dialog_has_link(self):
+        self.scenario.side_panel_href = f"https://youtu.be/{OTHER_ID}"
+        self.scenario.dialog_href = f"https://youtu.be/{VIDEO_ID}"
+        result = self.publish()
+        self.assertEqual(result["status"], "published", result["message"])
+        self.assertEqual(result["post_id"], VIDEO_ID)
+        self.assertNotIn(OTHER_ID, json.dumps(result))
+
+    def test_error_after_click_without_published_dialog_unconfirmed(self):
+        self.scenario.createvideo_id = VIDEO_ID
+        self.scenario.published_dialog = False
+        self.scenario.raise_after_done = RuntimeError("browser crashed")
+        result = self.publish()
+        self.assertEqual(result["status"], "unconfirmed")
+        self.assertIsNone(result["post_url"])
+        self.assert_globals_restored()
 
     def test_both_sources_agree(self):
         self.scenario.createvideo_id = VIDEO_ID

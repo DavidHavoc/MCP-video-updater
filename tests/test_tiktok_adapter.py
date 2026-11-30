@@ -6,8 +6,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from social_upload_mcp import publisher
+from social_upload_mcp.journal import Journal
 from social_upload_mcp.platforms import tiktok
-from fakes import FakeUpstream, PublishEnv
+from fakes import TK_OLD_ROW, FakeUpstream, PublishEnv
 
 TITLE = "Morning run along the river with the dog"
 ROW_HREF = "/@me/video/7312345678901234567"
@@ -25,6 +26,7 @@ class TikTokAdapterTestCase(unittest.TestCase):
             mock.patch.object(tiktok, "CONFIRM_WINDOW_SEC", 0.3),
             mock.patch.object(tiktok, "POLL_INTERVAL_SEC", 0.01),
             mock.patch.object(tiktok, "POST_BUTTON_WAIT_SEC", 0.2),
+            mock.patch.object(tiktok, "NEW_ROW_WAIT_SEC", 0.05),
         ]
         for patch in self._patches:
             patch.start()
@@ -53,7 +55,7 @@ class TikTokAdapterTestCase(unittest.TestCase):
         return pages[0]
 
     def matching_row(self):
-        self.scenario.rows = [(ROW_HREF, f"{TITLE}\nBest part of the day #run #dog\nPublic")]
+        self.scenario.rows = [(ROW_HREF, f"{TITLE}\nBest part of the day #run #dog\nPublic"), TK_OLD_ROW]
 
 
 class TikTokPostTests(TikTokAdapterTestCase):
@@ -65,6 +67,56 @@ class TikTokPostTests(TikTokAdapterTestCase):
         self.assertEqual(result["post_id"], "7312345678901234567")
         self.assertEqual(self.page.post_clicks, 1)
         self.assertEqual(self.fake.tiktok_module.LOGGED_VIDEO_IDS, ["7312345678901234567"])
+
+    def test_existing_posts_read_in_second_tab_before_post_click(self):
+        self.matching_row()
+        result = self.publish()
+        context = self.page.context
+        self.assertEqual(len(context.pages), 1)
+        self.assertEqual(context.post_clicks_at_snapshot, [0])
+        self.assertTrue(context.pages[0].closed)
+        self.assertGreaterEqual(self.page.brought_to_front, 1)
+        self.assertIn("TikTok Studio listed 1 existing post(s) before the Post click",
+                      result["verification"]["evidence"])
+        record = json.loads(self.env.journal_files()[0].read_text())
+        self.assertIn("submitting", [h["phase"] for h in record["history"]])
+
+    def test_older_row_with_same_caption_not_reported(self):
+        # The new post is not listed yet; the first row is an older post with the same title.
+        old = ("/@me/video/7300000000000000099", f"{TITLE}\nlast week's run\nPublic")
+        self.scenario.rows_before = [old]
+        self.scenario.rows = [old]
+        result = self.publish()
+        self.assertEqual(result["status"], "published")
+        self.assertIsNone(result["post_url"])
+        self.assertIsNone(result["post_id"])
+        self.assertIn("newest row 7300000000000000099 already existed before this submission",
+                      result["verification"]["evidence"])
+
+    def test_post_id_already_in_journal_not_reported(self):
+        journal = Journal(self.env.settings)
+        earlier = journal.create(
+            platform="tiktok", account="default", video_path=self.env.root / "other.mp4",
+            video_sha256="0" * 64, fingerprint="f" * 64, caption_preview=TITLE, warnings=[],
+        )
+        journal.finish(earlier, "published", "earlier post", post_id="7312345678901234567")
+        self.scenario.rows_before = []
+        self.scenario.rows = [(ROW_HREF, TITLE)]
+        result = self.publish()
+        self.assertEqual(result["status"], "published")
+        self.assertIsNone(result["post_url"])
+        self.assertTrue(any("already existed" in e for e in result["verification"]["evidence"]))
+
+    def test_snapshot_unavailable_published_without_url(self):
+        self.matching_row()
+        self.scenario.snapshot_fails = True
+        result = self.publish()
+        self.assertEqual(result["status"], "published")
+        self.assertIsNone(result["post_url"])
+        self.assertEqual(self.page.post_clicks, 1)
+        self.assertEqual(result["message"], "published, URL not found; check TikTok Studio")
+        self.assertTrue(any("could not read existing TikTok Studio posts" in e
+                            for e in result["verification"]["evidence"]))
 
     def test_no_redirect_unconfirmed_after_single_click(self):
         self.scenario.redirect_after_post_clicks = None

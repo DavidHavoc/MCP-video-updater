@@ -54,7 +54,12 @@ FOREVER = 3600
 class YouTubeScenario:
     done_result: bool = True
     createvideo_id: str | None = None
+    # Link inside the post-publish "Video published" dialog.
     dialog_href: str | None = None
+    # "Video link" anchor in the upload dialog side panel, visible before and after Publish.
+    side_panel_href: str | None = None
+    # Whether the "Video published" dialog appears after a successful Publish click.
+    published_dialog: bool = True
     log_url: str | None = None
     login_expired: bool = False
     raise_before_done: BaseException | None = None
@@ -86,21 +91,41 @@ class FakeContext:
 
 
 class FakeYouTubeLocator:
-    def __init__(self, page: "FakeYouTubePage", selector: str) -> None:
+    def __init__(self, page: "FakeYouTubePage", selector: str, scope: str | None = None) -> None:
         self.page = page
         self.selector = selector
+        self.scope = scope
 
     @property
     def first(self) -> "FakeYouTubeLocator":
         return self
 
+    def locator(self, selector: str) -> "FakeYouTubeLocator":
+        return FakeYouTubeLocator(self.page, selector, scope=self.selector)
+
+    @property
+    def _dialog_visible(self) -> bool:
+        return self.page.dialog_open and self.page.scenario.published_dialog
+
+    def _href(self) -> str | None:
+        sc = self.page.scenario
+        if self.scope is not None and "ytcp-video-share-dialog" in self.scope:
+            return sc.dialog_href if self._dialog_visible else None
+        # Page-wide: the upload dialog side panel link comes first in the DOM.
+        if sc.side_panel_href:
+            return sc.side_panel_href
+        return sc.dialog_href if self._dialog_visible else None
+
     async def wait_for(self, state: str = "visible", timeout: float | None = None) -> None:
-        if "youtu.be" in self.selector and self.page.dialog_open and self.page.scenario.dialog_href:
+        if "ytcp-video-share-dialog" in self.selector:
+            if self._dialog_visible:
+                return
+        elif "youtu.be" in self.selector and self._href():
             return
         raise TimeoutError(f"fake: {self.selector} not visible")
 
     async def get_attribute(self, name: str):
-        return self.page.scenario.dialog_href if name == "href" else None
+        return self._href() if name == "href" else None
 
     async def count(self) -> int:
         return 1
@@ -189,6 +214,7 @@ def build_youtube_module(scenario: YouTubeScenario) -> types.ModuleType:
 # TikTok
 
 TK_CONTENT_URL = "https://www.tiktok.com/tiktokstudio/content"
+TK_OLD_ROW = ("/@me/video/7300000000000000001", "Some older video caption\nPublic")
 
 
 @dataclass
@@ -196,7 +222,9 @@ class TikTokScenario:
     redirect_after_post_clicks: int | None = 1  # None: never redirect after Post
     post_now_modal: bool = False  # the first Post click opens "Continue to post?"
     redirect_after_post_now: bool = True
-    rows: list[tuple[str, str]] = field(default_factory=list)
+    rows: list[tuple[str, str]] = field(default_factory=list)  # content rows after the Post click
+    rows_before: list[tuple[str, str]] = field(default_factory=lambda: [TK_OLD_ROW])  # before it
+    snapshot_fails: bool = False  # the read-only pre-Post content tab cannot be loaded
     fail_before_post: BaseException | None = None
     upload_hang: bool = False
     post_button_enabled: bool = True
@@ -233,7 +261,7 @@ class FakeTikTokLocator:
         if kind == "post_now":
             return 1 if self.page.modal_visible else 0
         if kind in ("row", "row_link"):
-            return len(self.page.scenario.rows) if self.page.on_content_page else 0
+            return len(self.page.rows) if self.page.on_content_page else 0
         return 1
 
     async def wait_for(self, state: str = "visible", timeout: float | None = None) -> None:
@@ -262,20 +290,43 @@ class FakeTikTokLocator:
                 page.url = TK_CONTENT_URL
 
     async def get_attribute(self, name: str):
-        return self.page.scenario.rows[self.index or 0][0]
+        return self.page.rows[self.index or 0][0]
 
     async def inner_text(self) -> str:
-        return self.page.scenario.rows[self.index or 0][1]
+        return self.page.rows[self.index or 0][1]
+
+
+class FakeTikTokContext:
+    def __init__(self, scenario: TikTokScenario, owner: "FakeTikTokPage | None" = None) -> None:
+        self.scenario = scenario
+        self.owner = owner
+        self.pages: list[FakeTikTokPage] = []
+        self.post_clicks_at_snapshot: list[int] = []
+
+    async def new_page(self) -> "FakeTikTokPage":
+        page = FakeTikTokPage(self.scenario, context=self, snapshot=True)
+        self.pages.append(page)
+        self.post_clicks_at_snapshot.append(self.owner.post_clicks if self.owner else -1)
+        return page
 
 
 class FakeTikTokPage:
-    def __init__(self, scenario: TikTokScenario) -> None:
+    def __init__(self, scenario: TikTokScenario, context: FakeTikTokContext | None = None,
+                 snapshot: bool = False) -> None:
         self.scenario = scenario
-        self.url = "https://www.tiktok.com/tiktokstudio/upload"
+        self.context = context or FakeTikTokContext(scenario, owner=self)
+        self.snapshot = snapshot
+        self.url = "about:blank" if snapshot else "https://www.tiktok.com/tiktokstudio/upload"
         self.post_clicks = 0
         self.post_now_clicks = 0
         self.modal_visible = False
         self.upload_checked = False
+        self.closed = False
+        self.brought_to_front = 0
+
+    @property
+    def rows(self) -> list[tuple[str, str]]:
+        return self.scenario.rows_before if self.snapshot else self.scenario.rows
 
     @property
     def on_content_page(self) -> bool:
@@ -284,8 +335,20 @@ class FakeTikTokPage:
     def locator(self, selector: str) -> FakeTikTokLocator:
         return FakeTikTokLocator(self, selector)
 
+    async def goto(self, url: str, wait_until: str | None = None, timeout: float | None = None) -> None:
+        if self.scenario.snapshot_fails:
+            raise TimeoutError(f"fake: {url} did not load")
+        self.url = url
+
+    async def close(self) -> None:
+        self.closed = True
+
+    async def bring_to_front(self) -> None:
+        self.brought_to_front += 1
+
     async def wait_for_selector(self, selector: str, timeout: float | None = None) -> None:
-        if self.on_content_page and self.scenario.rows:
+        # The pre-Post snapshot tab shows an empty table for an account without posts.
+        if self.on_content_page and (self.rows or self.snapshot):
             return
         raise TimeoutError(f"fake: {selector} not found")
 
@@ -354,6 +417,7 @@ def build_tiktok_module(scenario: TikTokScenario) -> types.ModuleType:
 @dataclass
 class InstagramScenario:
     # published | not_submitted | submission_unknown | processing_hang | save_session_fail | init_error
+    # | unknown_status (raises with a status upstream does not document) | missing_file (raises, no file)
     mode: str = "published"
     code: str = "C0deXYZ"
 
@@ -362,6 +426,7 @@ def build_instagram_module(scenario: InstagramScenario) -> types.ModuleType:
     mod = types.ModuleType("uploader.meta_uploader.insgraph_uploader.main")
     mod.SCENARIO = scenario
     mod.INSTANCES = []
+    mod.SHARE_HOOK = None  # called right before the fake Share click
 
     class InstagramUploader:
         def __init__(self, account_file, *, title, description="", tags=None, video_file=None,
@@ -376,6 +441,7 @@ def build_instagram_module(scenario: InstagramScenario) -> types.ModuleType:
             self.proxy = proxy
             self.headless = headless
             self.result_file = Path(result_file)
+            self.result = {"platform": "instagram", "title": self.title, "status": "not_submitted"}
             self.upload_calls = 0
             self.share_clicks = 0
             self.cwd_during_upload = None
@@ -393,14 +459,23 @@ def build_instagram_module(scenario: InstagramScenario) -> types.ModuleType:
             raise RuntimeError(f"Instagram {stage} 未完成；结果记录: {self.result_file}；原因: {error}")
 
         async def upload(self):
+            # Mirrors upstream: progress lives in self.result (updated in place) and the result file.
             self.upload_calls += 1
             self.cwd_during_upload = os.getcwd()
             sc = mod.SCENARIO
-            result = {"platform": "instagram", "title": self.title, "status": "not_submitted"}
+            result = self.result
+            if sc.mode == "missing_file":
+                raise RuntimeError("Instagram identity 未完成；browser did not start")
             if sc.mode == "not_submitted":
                 self._fail(result, "identity", "Instagram 未登录，请执行 sau instagram login")
-            result.update(user_id="42", username="me", status="submission_unknown")
+            if sc.mode == "unknown_status":
+                # Only the result file carries a status upstream does not document.
+                self._write(dict(result, status="share_pending", stage="publish", error="unexpected state"))
+                raise RuntimeError("Instagram publish 未完成；原因: unexpected state")
+            result.update({"user_id": "42", "username": "me"}, status="submission_unknown")
             self._write(result)
+            if mod.SHARE_HOOK is not None:
+                mod.SHARE_HOOK(self)
             self.share_clicks += 1
             if sc.mode == "submission_unknown":
                 self._fail(result, "publish", "Instagram 已提交，但等待最终作品创建响应超时")

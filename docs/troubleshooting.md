@@ -38,8 +38,9 @@ uv run social-upload login youtube --account default
 uv run social-upload check youtube --account default
 ```
 
-Agents cannot do this step. `social-upload login` refuses to run without a terminal. Details in
-[login-and-sessions.md](login-and-sessions.md).
+A person does this step, not an agent. `social-upload login` refuses to run when stdin is not a
+terminal, which stops accidental runs from a pipe or a plain agent tool call; it is a guard, not
+an enforcement boundary. Details in [login-and-sessions.md](login-and-sessions.md).
 
 ## Chrome not found
 
@@ -106,9 +107,12 @@ file's SHA-256.
 
 ## YouTube: processing delays and Shorts classification
 
-- `published` means YouTube Studio accepted the Publish action and returned a video id. The video
-  can stay in "Processing" for a while, and the Shorts URL may show an error until processing
-  ends.
+- `published` means YouTube Studio showed its post-publish dialog ("Video published" or "still
+  processing") after the Publish click, and a video id was found. The video can stay in
+  "Processing" for a while, and the Shorts URL may show an error until processing ends.
+- `unconfirmed` with "'Video published' dialog did not appear": the Publish click happened but
+  YouTube did not confirm it. Open the YouTube Studio page named in the message and check the
+  video's visibility before anything else.
 - YouTube decides on its own whether a video is a Short. It needs a vertical or square video of
   3 minutes (180 s) or less. With `ffprobe` installed the tool warns about landscape and long
   videos; it does not reject them. `#Shorts` is added to the description automatically.
@@ -122,8 +126,10 @@ file's SHA-256.
 - "TikTok Post button stayed disabled for 60 s" (`failed`): TikTok did not accept the upload, often
   because of a copyright or content check, or the upload did not finish. Look at the Chrome window
   or TikTok Studio drafts.
-- `published` with `post_url: null`: TikTok redirected to TikTok Studio but the newest row did not
-  show the caption yet. Find the post in TikTok Studio.
+- `published` with `post_url: null`: TikTok redirected to TikTok Studio but no new row showing the
+  caption appeared within 30 s, the newest row was a post that already existed before this
+  submission, or the list of existing posts could not be read before the Post click. The
+  `verification.evidence` entries say which. Find the post in TikTok Studio.
 - `unconfirmed` after "did not redirect to TikTok Studio content within 180 s": the Post click may
   or may not have worked. Check TikTok Studio before anything else.
 

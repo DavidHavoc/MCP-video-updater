@@ -131,8 +131,10 @@ Example input: `title="Morning run"`, `description="5 km before work."`,
   5 km before work. #running #fitness
   ```
 
-- The post URL is read from TikTok Studio only if the newest post shows the first 30 characters of
-  the title (compared case-insensitively with whitespace collapsed).
+- The post URL is read from TikTok Studio only if the newest post is new (its id was not listed
+  in TikTok Studio before the Post click and no earlier journal record has it) and shows the first
+  30 characters of the title (compared case-insensitively with whitespace collapsed). Otherwise
+  `post_url` is `null`.
 
 `caption_preview` in every result shows the text that was built for the platform.
 
@@ -188,10 +190,11 @@ Some `rejected` results have one extra field:
   "post_url": "https://www.youtube.com/shorts/AbCdEfGhIjK",
   "post_id": "AbCdEfGhIjK",
   "verification": {
-    "method": "YouTube Studio Publish click returned True; video id from publish dialog link and createvideo response",
+    "method": "YouTube Studio 'Video published' dialog after the Publish click; video id from publish dialog link and createvideo response",
     "evidence": [
       "createvideo response videoId=AbCdEfGhIjK",
       "YouTube Studio Publish/Save (#done-button) clicked",
+      "YouTube Studio 'Video published' dialog appeared",
       "publish dialog link: https://youtube.com/shorts/AbCdEfGhIjK",
       "video id AbCdEfGhIjK from: publish dialog link, createvideo response"
     ]

@@ -32,7 +32,7 @@ click. That call synchronously rewrites the journal record with `phase: "submitt
 | Platform | Submit action |
 | --- | --- |
 | YouTube | The YouTube Studio `#done-button` (Publish) click in upstream `YouTubeVideo.upload`. |
-| Instagram | The single Share click inside upstream `InstagramUploader.upload`. The adapter learns about it from upstream's result file (`submission_unknown` is written just before the click). |
+| Instagram | The single Share click inside upstream `InstagramUploader.upload`. Upstream sets its result status to `submission_unknown` right before that click; the adapter wraps upstream's result dict so that this status change journals `submitting` synchronously, before the click. If that hook is missing (a changed upstream), the adapter journals `submitting` from the result file after `upload()` ends; a crash in between still ends as `unconfirmed` because stale `started` records are treated as unconfirmed. |
 | TikTok | The single Post button click in this project's `click_publish` override. |
 
 ## What counts as confirmation
@@ -43,25 +43,39 @@ Adapter: `src/social_upload_mcp/platforms/youtube.py`.
 
 1. The `#done-button` click through upstream `_click_if_present(page, "#done-button", 15000)`
    returned true. A second click on that button within the same call is refused.
-2. A video id was found, from the first available of:
-   - the link in the post-publish dialog (`youtu.be/`, `/shorts/` or `watch?v=`), waited for up
-     to 15 s;
+2. YouTube Studio showed its post-publish dialog within 30 s of the click: the "Video published"
+   share dialog (`ytcp-video-share-dialog`) or the "still processing" dialog
+   (`ytcp-uploads-still-processing-dialog`). This dialog is the confirmation.
+3. A video id was found, from the first available of:
+   - the link inside that post-publish dialog (`youtu.be/`, `/shorts/` or `watch?v=`), waited for
+     up to 5 s;
    - the `videoId` in the `/youtubei/v1/upload/createvideo` response;
    - the upstream loguru success line that contains the video URL.
 
-Both conditions give `published` with `post_url` `https://www.youtube.com/shorts/<id>`. If the
-sources disagree, the first one wins and the disagreement is added to the evidence.
+All three give `published` with `post_url` `https://www.youtube.com/shorts/<id>`. If the sources
+disagree, the first one wins and the disagreement is added to the evidence.
+
+The `createvideo` id and the "Video link" in the upload dialog's side panel exist from the start of
+the upload, before Publish, because YouTube creates a private draft first. They identify the
+video but do not prove it was published, so the adapter never treats them as confirmation and only
+reads links inside the post-publish dialog.
 
 - If `#done-button` was not clickable within 15 s, the result is `unconfirmed`. Upstream only
   logs a warning in this case. The video most likely stays a private draft in YouTube Studio.
-- If the button was clicked but no video id was found, the result is `unconfirmed`.
-- If upstream raised an error after the click but a video id was found, the result is still
-  `published`.
+- If the button was clicked but the post-publish dialog did not appear within 30 s, the result is
+  `unconfirmed`. YouTube may have shown an error, a blocking check or an upload limit, or kept the
+  upload dialog open. When the video id is known, it is returned as `post_id` (with `post_url`
+  `null`) and the message names the YouTube Studio page to check.
+- If the dialog appeared but no video id was found, the result is `unconfirmed`.
+- If upstream raised an error after the click but the dialog appeared and a video id was found,
+  the result is still `published`.
 - If upstream raised before the click, the result is `failed`. Upstream may already have uploaded
   the file at that point, so a private draft may remain in YouTube Studio.
 
-`published` means YouTube accepted the publish action. YouTube can still be processing the video,
-and it decides on its own whether the video appears as a Short.
+`published` means YouTube Studio showed its post-publish dialog for this upload. YouTube can still
+be processing the video, and it decides on its own whether the video appears as a Short. The
+dialog selectors are YouTube Studio element names; if YouTube renames them, results degrade to
+`unconfirmed`, never to a false `published`.
 
 ### Instagram Reels
 
@@ -77,9 +91,12 @@ then `published`.
 | --- | --- |
 | `upload()` returns status `published` | `published`, `post_url` `https://www.instagram.com/reel/<code>/` |
 | raises, result file says `published` (only the later session save failed) | `published` |
-| raises, result file says `submission_unknown` or `processing` | `unconfirmed` |
-| raises, result file says `not_submitted` or is missing | `failed` |
+| raises, result file says `not_submitted`, or there is no result file | `failed` |
+| raises, result file has any other status (`submission_unknown`, `processing`, an unknown value, or unreadable) | `unconfirmed` |
 | returns any status other than `published` | `unconfirmed` |
+
+Only a missing file or `not_submitted` proves that Share was not clicked. Every other status is
+treated as "Share may have been clicked", the same rule the journal uses for unknown statuses.
 
 ### TikTok
 
@@ -90,14 +107,24 @@ TikTok redirects, which is an automatic re-submission, so it is replaced.
 1. `detect_upload_status`: upstream's wait for the file upload, bounded to 60 % of
    `SOCIAL_UPLOAD_TIMEOUT_SEC` (900 s by default). Running out of time is `failed`.
 2. `click_publish`: waits up to 60 s for the Post button to be visible and enabled (otherwise
-   `failed`), journals `submitting`, clicks Post once, then polls once per second for up to 180 s
+   `failed`). It then opens TikTok Studio's content list in a second tab of the same browser,
+   records the video ids already listed there (read-only, up to 30 s, never fatal) and closes the
+   tab. Then it journals `submitting`, clicks Post once, and polls once per second for up to 180 s
    for the browser to reach `https://www.tiktok.com/tiktokstudio/content`. If TikTok shows its
    "Continue to post?" dialog, "Post now" is clicked at most once. The redirect is the
    confirmation. No redirect within 180 s is `unconfirmed`.
-3. `get_last_video_id`: reads the newest row of the TikTok Studio content table and takes its
-   video URL only if the row text contains the first 30 characters of the title (case-insensitive,
-   whitespace collapsed). Otherwise `post_url` stays `null` and the message is
-   "published, URL not found; check TikTok Studio".
+3. `get_last_video_id`: reads the newest row of the TikTok Studio content table, polling for up to
+   30 s because the new post is often listed a little after the redirect. It takes the row's video
+   URL only if all of these hold:
+   - the row's video id was not in the list read before the Post click;
+   - no earlier submission in the journal recorded that TikTok post id;
+   - the row text contains the first 30 characters of the title (case-insensitive, whitespace
+     collapsed).
+
+   Otherwise `post_url` stays `null` and the message is
+   "published, URL not found; check TikTok Studio". This also happens when the list of existing
+   posts could not be read before the click: without it, an older post with the same title could
+   be reported as the new one, and a wrong URL is worse than none.
 
 Errors raised by upstream after the redirect still give `published`.
 
@@ -157,7 +184,8 @@ it.
   upload is stopped and the result is `failed` if the submit click had not happened and
   `unconfirmed` if it had.
 - Internal limits: TikTok upload phase 60 % of the timeout, TikTok Post button 60 s, TikTok
-  redirect 180 s, YouTube Publish button 15 s, YouTube dialog link 15 s.
+  existing-post list 30 s, TikTok redirect 180 s, TikTok new content row 30 s, YouTube Publish
+  button 15 s, YouTube post-publish dialog 30 s, YouTube dialog link 5 s.
 - If the MCP client cancels the call or its tool timeout expires, the server receives a
   cancellation and writes the terminal record the same way (`failed` before the click,
   `unconfirmed` after it). The client may not show this result, which is why the client timeout
@@ -186,8 +214,10 @@ When a result is `unconfirmed` (or a call was rejected because of an unconfirmed
    ```
 
    The command shows the record, asks the person to type `yes`, takes the publish lock and writes
-   `resolved_published` or `resolved_not_published`. It refuses to run without a terminal, so an
-   agent cannot run it.
+   `resolved_published` or `resolved_not_published`. It refuses to run when stdin is not a
+   terminal. That check is a guard against accidental use from a pipe or a plain agent tool call,
+   not a security boundary: a pseudo-terminal (for example `script -q /dev/null ...` on macOS)
+   passes it. Agents must not run this command at all, whether or not the check would stop them.
 4. Only after `not_published` may the same video be submitted to that account again, and only when
    the user asks for it.
 

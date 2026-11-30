@@ -41,6 +41,11 @@ _lock = threading.Lock()
 _prepared_key: tuple[str, str] | None = None
 _added_sys_path: str | None = None
 
+# Reference-counted stdout redirect shared by every concurrent tool call.
+_redirect_lock = threading.Lock()
+_redirect_depth = 0
+_saved_stdout = None
+
 
 class UpstreamError(RuntimeError):
     """The upstream checkout cannot be used."""
@@ -127,9 +132,27 @@ def prepare_upstream(settings: Settings) -> None:
 
 @contextlib.contextmanager
 def stdout_to_stderr() -> Iterator[None]:
-    """Send anything written to sys.stdout to stderr while the block runs."""
-    with contextlib.redirect_stdout(sys.stderr):
+    """Send anything written to sys.stdout to stderr while the block runs.
+
+    ``sys.stdout`` is process-global and tool calls overlap on one event loop,
+    so the redirect is reference-counted: the first holder swaps stdout for
+    stderr and only the last holder to leave restores it. Scopes may exit in
+    any order without restoring stdout while another one is still active.
+    """
+    global _redirect_depth, _saved_stdout
+    with _redirect_lock:
+        if _redirect_depth == 0:
+            _saved_stdout = sys.stdout
+            sys.stdout = sys.stderr
+        _redirect_depth += 1
+    try:
         yield
+    finally:
+        with _redirect_lock:
+            _redirect_depth -= 1
+            if _redirect_depth == 0:
+                sys.stdout = _saved_stdout
+                _saved_stdout = None
 
 
 def _ensure_no_stdout_sinks() -> int:

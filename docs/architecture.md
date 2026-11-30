@@ -90,20 +90,23 @@ and refuses to switch to a different data home or checkout in the same process.
 MCP stdio uses stdout for JSON-RPC. Upstream `utils/log.py` adds a loguru sink on `sys.stdout` at
 import time, which would corrupt the protocol. Therefore:
 
-- `upstream.import_upstream()` imports upstream modules inside
-  `contextlib.redirect_stdout(sys.stderr)`, so loguru binds its console sink to stderr;
+- `upstream.import_upstream()` imports upstream modules inside `stdout_to_stderr()`, so loguru
+  binds its console sink to stderr;
 - after the import, any loguru handler still bound to the real stdout is moved to stderr;
-- every adapter run and session check also runs inside `stdout_to_stderr()`;
+- every adapter run and session check also runs inside `stdout_to_stderr()`. Tool calls overlap
+  on one event loop and `sys.stdout` is process-global, so the redirect is reference-counted: the
+  first active scope swaps `sys.stdout` for stderr and only the last one to exit restores it.
+  Scopes can end in any order without stdout coming back while upstream code still runs;
 - `server.main()` sends Python logging to stderr.
 
 ### Overrides of upstream behaviour
 
 | Platform | Upstream code | What this project changes | Why |
 | --- | --- | --- | --- |
-| YouTube | `uploader/youtube_uploader/main.py`, `YouTubeVideo` | For the duration of one call, replaces the module globals `set_init_script` (adds a listener for the `createvideo` response) and `_click_if_present` (for `#done-button` only: journal `submitting`, refuse a second click, read the post-publish dialog link). Both are restored in `finally`. A loguru sink collects the upstream success line. | Upstream only logs the video URL and treats a missing Publish button as a warning. The wrappers make the click journaled and single, and give a verifiable video id. |
-| TikTok | `uploader/tk_uploader/main_chrome.py`, `TiktokVideo` | Subclass `McpTiktokVideo` (built by `make_tiktok_class`) overrides `detect_upload_status` (bounded), `click_publish` (one Post click, one optional "Post now", redirect wait) and `get_last_video_id` (never raises, caption must match). `headless` and `local_executable_path` are set on the instance. | Upstream `click_publish` loops and re-clicks Post until a redirect, which is an automatic re-submission. Upstream `detect_upload_status` loops forever. |
+| YouTube | `uploader/youtube_uploader/main.py`, `YouTubeVideo` | For the duration of one call, replaces the module globals `set_init_script` (adds a listener for the `createvideo` response) and `_click_if_present` (for `#done-button` only: journal `submitting`, refuse a second click, wait for the post-publish "Video published" dialog and read the link inside it). Both are restored in `finally`. A loguru sink collects the upstream success line. | Upstream only logs the video URL and treats a missing Publish button as a warning. The wrappers make the click journaled and single, require a post-publish signal for `published`, and give a verifiable video id. |
+| TikTok | `uploader/tk_uploader/main_chrome.py`, `TiktokVideo` | Subclass `McpTiktokVideo` (built by `make_tiktok_class`) overrides `detect_upload_status` (bounded), `click_publish` (reads the existing content list in a second tab, then one Post click, one optional "Post now", redirect wait) and `get_last_video_id` (never raises; the row must be new since the Post click, unknown to the journal, and match the caption). `headless` and `local_executable_path` are set on the instance. | Upstream `click_publish` loops and re-clicks Post until a redirect, which is an automatic re-submission. Upstream `detect_upload_status` loops forever. Upstream `get_last_video_id` takes the first row, which can be an older post. |
 | TikTok login | `get_tiktok_cookie` | Not used. `sessions._tiktok_login` opens Chrome and waits for the `sessionid` cookie. | Upstream relies on `page.pause()` (Playwright Inspector). |
-| Instagram | `uploader/meta_uploader/insgraph_uploader/main.py`, `InstagramUploader` | Used as is, with `result_file` in the attempt's artifact directory and `contextlib.chdir(SOCIAL_UPLOAD_HOME)` around `upload()`. | Upstream already clicks Share once and verifies the post. It writes error evidence to `.local/instagram-errors` relative to the working directory, so the chdir keeps it in the data home. |
+| Instagram | `uploader/meta_uploader/insgraph_uploader/main.py`, `InstagramUploader` | Used as is, with `result_file` in the attempt's artifact directory and `contextlib.chdir(SOCIAL_UPLOAD_HOME)` around `upload()`. The instance's `result` dict is replaced by `JournalingResult`, which journals `submitting` when upstream sets the status `submission_unknown` right before the Share click. | Upstream already clicks Share once and verifies the post. The dict wrapper puts the journal write before the click. Upstream writes error evidence to `.local/instagram-errors` relative to the working directory, so the chdir keeps it in the data home. |
 
 Upstream YouTube and Instagram use `patchright` with `channel="chrome"`. Upstream TikTok uses
 `playwright`. Both packages are dependencies in `pyproject.toml`.

@@ -18,8 +18,11 @@ uv run social-upload login tiktok    --account <name>
 must be 1 to 64 characters from `A-Z a-z 0-9 _ . -` and start with a letter or digit.
 
 The command refuses to run without a terminal: if stdin is not a TTY (an agent, a pipe, a CI
-job) it prints an explanation and exits with code 2. Passwords, two-factor codes and captchas are
-entered by a person in the browser window. Never type credentials into a chat with an agent.
+job) it prints an explanation and exits with code 2. This check is a guard against accidental
+use, not a security boundary: a pseudo-terminal (for example `script -q /dev/null ...` on macOS)
+passes it. Agents are instructed never to run `login`, with or without such a workaround.
+Passwords, two-factor codes and captchas are entered by a person in the browser window. Never type
+credentials into a chat with an agent.
 
 When login finishes, the command checks the new session (same check as `social-upload check`)
 and prints a JSON result. Exit code 0 means the session is valid.

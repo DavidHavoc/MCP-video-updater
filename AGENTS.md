@@ -52,8 +52,9 @@ Every publish result has `status`, `retry_safe`, `submission_id`, `post_url` and
 | `failed` | An error happened before any submit click. Nothing was posted. | Explain the cause from `message` and fix it (often an expired session, which needs the user's login). Call again only if `retry_safe` is `true` and the user agrees. |
 | `rejected` | Nothing started: invalid input, missing session, another publish in progress, or a duplicate of an earlier published or unconfirmed submission. | Follow `message`. Fix input errors and call again. If `retry_safe` is `false` (busy or duplicate), do not call again on your own. |
 
-`submissions resolve` and `login` are human-only commands. They refuse to run without a terminal.
-Do not try to work around that.
+`submissions resolve` and `login` are human-only commands. They refuse to run when stdin is not a
+terminal. That check is only a guard (a pseudo-terminal passes it); the rule is what binds you. Do
+not run them and do not try to work around the check, for example with `script` or a PTY.
 
 Details and the reasons behind these rules:
 [docs/verification-and-retries.md](docs/verification-and-retries.md).
