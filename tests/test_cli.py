@@ -5,9 +5,12 @@ import subprocess
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 from social_upload_mcp import cli, sessions
+from social_upload_mcp.config import load_settings
+from social_upload_mcp.journal import Journal, publish_lock
 from support import REPO_ROOT, TempDir, env_for
 
 
@@ -84,6 +87,79 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         levels = {i["level"] for i in report["items"]}
         self.assertTrue(levels <= {"ok", "warning", "error", "info"})
+
+
+class SubmissionsCommandTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TempDir()
+        self.tmp = self._tmp.__enter__()
+        self.env = env_for(self.tmp / "home", self.tmp / "no-upstream")
+        with mock.patch.dict(os.environ, self.env):
+            self.settings = load_settings()
+        self.journal = Journal(self.settings)
+        self.record = self.journal.create(
+            platform="tiktok", account="default", video_path=Path("/v.mp4"), video_sha256="abc",
+            fingerprint="fp", caption_preview="c", warnings=[],
+        )
+        self.journal.finish(self.record, "unconfirmed", "test")
+        self.sid = self.record["submission_id"]
+
+    def tearDown(self):
+        self._tmp.__exit__(None, None, None)
+
+    def test_parse_serve_and_submissions(self):
+        parser = cli.build_parser()
+        self.assertIs(parser.parse_args(["serve"]).handler, cli.cmd_serve)
+        args = parser.parse_args(["submissions", "resolve", self.sid, "--outcome", "not_published", "--note", "n"])
+        self.assertIs(args.handler, cli.cmd_submissions_resolve)
+        self.assertEqual((args.outcome, args.note, args.post_url), ("not_published", "n", None))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["submissions", "resolve", self.sid, "--outcome", "maybe"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["submissions", "list", "--limit", "0"])
+
+    def test_list_and_show(self):
+        code, out, _ = run_cli(["submissions", "list", "--limit", "5"], self.env)
+        self.assertEqual(code, 0)
+        self.assertEqual([r["submission_id"] for r in json.loads(out)], [self.sid])
+        code, out, _ = run_cli(["submissions", "show", self.sid], self.env)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["fingerprint"], "fp")
+        code, out, _ = run_cli(["submissions", "show", "../nope"], self.env)
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid submission id", json.loads(out)["error"])
+
+    def test_resolve_refuses_non_tty(self):
+        with mock.patch.object(cli, "_stdin_is_tty", return_value=False):
+            code, out, err = run_cli(["submissions", "resolve", self.sid, "--outcome", "not_published"], self.env)
+        self.assertEqual(code, 2)
+        self.assertIn("human", err)
+        self.assertEqual(self.journal.get_record(self.sid)["status"], "unconfirmed")
+
+    def test_resolve_requires_yes(self):
+        with mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch("builtins.input", return_value="no"):
+            code, _, _ = run_cli(["submissions", "resolve", self.sid, "--outcome", "not_published"], self.env)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.journal.get_record(self.sid)["status"], "unconfirmed")
+
+    def test_resolve_confirmed(self):
+        with mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch("builtins.input", return_value="yes"):
+            code, out, _ = run_cli(["submissions", "resolve", self.sid, "--outcome", "published",
+                                    "--post-url", "https://www.tiktok.com/@me/video/1", "--note", "seen"], self.env)
+        self.assertEqual(code, 0, out)
+        record = self.journal.get_record(self.sid)
+        self.assertEqual(record["status"], "resolved_published")
+        self.assertEqual(record["post_url"], "https://www.tiktok.com/@me/video/1")
+
+    def test_resolve_busy_lock(self):
+        with mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch("builtins.input", return_value="yes"), publish_lock(self.settings):
+            code, _, err = run_cli(["submissions", "resolve", self.sid, "--outcome", "not_published"], self.env)
+        self.assertEqual(code, 1)
+        self.assertIn("in progress", err)
+        self.assertEqual(self.journal.get_record(self.sid)["status"], "unconfirmed")
 
 
 class ModuleEntryTests(unittest.TestCase):

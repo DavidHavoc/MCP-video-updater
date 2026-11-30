@@ -100,12 +100,105 @@ def register_core_commands(subparsers: argparse._SubParsersAction) -> None:
     doctor_p.set_defaults(handler=cmd_doctor)
 
 
+def cmd_serve(args: argparse.Namespace, settings: Settings) -> int:
+    try:
+        from .server import main as server_main
+    except ImportError as exc:
+        print(f"Cannot start the MCP server: {exc}. Run `uv sync` in the repository first.", file=sys.stderr)
+        return 1
+    server_main()
+    return 0
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or greater")
+    return number
+
+
+def cmd_submissions_list(args: argparse.Namespace, settings: Settings) -> int:
+    from .journal import Journal, summary_view
+
+    _print_json([summary_view(r) for r in Journal(settings).list_records(limit=args.limit)])
+    return 0
+
+
+def cmd_submissions_show(args: argparse.Namespace, settings: Settings) -> int:
+    from .journal import Journal
+
+    _print_json(Journal(settings).get_record(args.submission_id))
+    return 0
+
+
+def cmd_submissions_resolve(args: argparse.Namespace, settings: Settings) -> int:
+    from .journal import Journal, PublishBusyError, publish_lock, summary_view
+
+    if not _stdin_is_tty():
+        print(
+            "social-upload submissions resolve records a human decision made after checking the "
+            "platform. Run it yourself in a terminal, not from an agent or pipe.",
+            file=sys.stderr,
+        )
+        return 2
+    journal = Journal(settings)
+    record = journal.get_record(args.submission_id)
+    _print_json(summary_view(record))
+    print(
+        f"\nYou are recording that submission {args.submission_id} was {args.outcome.replace('_', ' ')} "
+        f"on {record.get('platform')}."
+    )
+    if args.outcome == "not_published":
+        print("This allows the same video to be submitted to this account again.")
+    try:
+        answer = input("Type 'yes' to confirm: ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer != "yes":
+        print("Not changed.", file=sys.stderr)
+        return 1
+    try:
+        with publish_lock(settings):
+            updated = journal.resolve(
+                args.submission_id, args.outcome, post_url=args.post_url, note=args.note,
+            )
+    except PublishBusyError:
+        print("A publish is in progress; try again when it has finished.", file=sys.stderr)
+        return 1
+    _print_json(summary_view(updated))
+    return 0
+
+
 def register_extra_commands(subparsers: argparse._SubParsersAction) -> None:
-    """Extension point for commands defined outside the core set (e.g. `serve`, `submissions`).
+    """Commands beyond the core set: `serve` and `submissions`.
 
     Each registered sub-parser must call ``set_defaults(handler=fn)`` where
     ``fn(args, settings) -> int`` returns the process exit code.
     """
+    serve_p = subparsers.add_parser("serve", help="run the MCP server over stdio (for Codex / Claude Code)")
+    serve_p.set_defaults(handler=cmd_serve)
+
+    sub_p = subparsers.add_parser("submissions", help="inspect or resolve publish attempts in the local journal")
+    sub_sp = sub_p.add_subparsers(dest="submissions_command", metavar="ACTION")
+    sub_sp.required = True
+
+    list_p = sub_sp.add_parser("list", help="list recent submissions, newest first")
+    list_p.add_argument("--limit", type=_positive_int, default=20)
+    list_p.set_defaults(handler=cmd_submissions_list)
+
+    show_p = sub_sp.add_parser("show", help="print one full journal record")
+    show_p.add_argument("submission_id")
+    show_p.set_defaults(handler=cmd_submissions_show)
+
+    resolve_p = sub_sp.add_parser(
+        "resolve",
+        help="record what a human found on the platform for an unconfirmed submission (interactive)",
+    )
+    resolve_p.add_argument("submission_id")
+    resolve_p.add_argument("--outcome", required=True, choices=("published", "not_published"))
+    resolve_p.add_argument("--post-url", default=None, help="post URL when --outcome published")
+    resolve_p.add_argument("--note", default=None, help="free-text note stored in the journal history")
+    resolve_p.set_defaults(handler=cmd_submissions_resolve)
 
 
 def build_parser() -> argparse.ArgumentParser:
