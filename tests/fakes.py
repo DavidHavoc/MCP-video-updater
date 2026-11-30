@@ -225,6 +225,8 @@ class TikTokScenario:
     rows: list[tuple[str, str]] = field(default_factory=list)  # content rows after the Post click
     rows_before: list[tuple[str, str]] = field(default_factory=lambda: [TK_OLD_ROW])  # before it
     snapshot_fails: bool = False  # the read-only pre-Post content tab cannot be loaded
+    snapshot_rows_late: bool = False  # the pre-Post tab shows rows only once something waits for them
+    snapshot_load_delay: float = 0.0  # seconds the pre-Post tab takes to load
     fail_before_post: BaseException | None = None
     upload_hang: bool = False
     post_button_enabled: bool = True
@@ -261,10 +263,16 @@ class FakeTikTokLocator:
         if kind == "post_now":
             return 1 if self.page.modal_visible else 0
         if kind in ("row", "row_link"):
-            return len(self.page.rows) if self.page.on_content_page else 0
+            return len(self.page.rows) if self.page.on_content_page and self.page.rows_rendered else 0
         return 1
 
     async def wait_for(self, state: str = "visible", timeout: float | None = None) -> None:
+        if self.kind in ("row", "row_link"):
+            self.page.wait_timeouts.append(timeout)
+            if self.page.on_content_page and self.page.rows:
+                self.page.rows_rendered = True
+                return
+            raise TimeoutError(f"fake: {self.selector} not found")
         return None
 
     async def is_enabled(self) -> bool:
@@ -323,6 +331,10 @@ class FakeTikTokPage:
         self.upload_checked = False
         self.closed = False
         self.brought_to_front = 0
+        # Real Studio can mount the table before its rows: count() does not wait, wait_for() does.
+        self.rows_rendered = not (snapshot and scenario.snapshot_rows_late)
+        self.goto_timeouts: list[float | None] = []
+        self.wait_timeouts: list[float | None] = []
 
     @property
     def rows(self) -> list[tuple[str, str]]:
@@ -336,8 +348,11 @@ class FakeTikTokPage:
         return FakeTikTokLocator(self, selector)
 
     async def goto(self, url: str, wait_until: str | None = None, timeout: float | None = None) -> None:
+        self.goto_timeouts.append(timeout)
         if self.scenario.snapshot_fails:
             raise TimeoutError(f"fake: {url} did not load")
+        if self.scenario.snapshot_load_delay:
+            await asyncio.sleep(self.scenario.snapshot_load_delay)
         self.url = url
 
     async def close(self) -> None:
@@ -347,8 +362,7 @@ class FakeTikTokPage:
         self.brought_to_front += 1
 
     async def wait_for_selector(self, selector: str, timeout: float | None = None) -> None:
-        # The pre-Post snapshot tab shows an empty table for an account without posts.
-        if self.on_content_page and (self.rows or self.snapshot):
+        if self.on_content_page and self.rows:
             return
         raise TimeoutError(f"fake: {selector} not found")
 

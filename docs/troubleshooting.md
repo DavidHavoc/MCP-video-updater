@@ -113,6 +113,15 @@ file's SHA-256.
 - `unconfirmed` with "'Video published' dialog did not appear": the Publish click happened but
   YouTube did not confirm it. Open the YouTube Studio page named in the message and check the
   video's visibility before anything else.
+- Check the first real YouTube publish by hand. The post-publish dialog element names
+  (`ytcp-video-share-dialog` and `ytcp-uploads-still-processing-dialog`) come from YouTube
+  Studio's markup and have not been tested against live Studio by this project. If that first
+  result is `unconfirmed` with the evidence "no 'Video published' dialog within 30 s" while Studio
+  shows the video as Public, the names do not match. Then every YouTube publish will come back
+  `unconfirmed` (safe, but each one blocks that video until resolved). Record the post with
+  `uv run social-upload submissions resolve <id> --outcome published --post-url <url>`, inspect
+  the dialog shown after Publish in Chrome DevTools, and update `PUBLISHED_DIALOG_SELECTOR` in
+  `src/social_upload_mcp/platforms/youtube.py`.
 - YouTube decides on its own whether a video is a Short. It needs a vertical or square video of
   3 minutes (180 s) or less. With `ffprobe` installed the tool warns about landscape and long
   videos; it does not reject them. `#Shorts` is added to the description automatically.
@@ -128,7 +137,8 @@ file's SHA-256.
   or TikTok Studio drafts.
 - `published` with `post_url: null`: TikTok redirected to TikTok Studio but no new row showing the
   caption appeared within 30 s, the newest row was a post that already existed before this
-  submission, or the list of existing posts could not be read before the Post click. The
+  submission, or the list of existing posts could not be read before the Post click (it did not
+  load, or showed no rows within 30 s, which is always the case for an account's first post). The
   `verification.evidence` entries say which. Find the post in TikTok Studio.
 - `unconfirmed` after "did not redirect to TikTok Studio content within 180 s": the Post click may
   or may not have worked. Check TikTok Studio before anything else.

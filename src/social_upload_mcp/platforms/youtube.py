@@ -37,6 +37,8 @@ DONE_SELECTOR = "#done-button"
 LINK_SELECTOR = "a[href*='youtu.be'], a[href*='/shorts/'], a[href*='watch?v=']"
 # Shown by YouTube Studio only after Publish: the "Video published" share dialog, or the
 # "still processing" dialog when YouTube will publish once processing finishes.
+# Not yet tested against live Studio: a mismatch makes every result unconfirmed (fail-closed).
+# See docs/troubleshooting.md for the first-publish check.
 PUBLISHED_DIALOG_SELECTOR = "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog"
 CREATE_VIDEO_PATH = "/youtubei/v1/upload/createvideo"
 PUBLISHED_DIALOG_WAIT_MS = 30_000

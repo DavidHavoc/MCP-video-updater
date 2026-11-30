@@ -13,7 +13,8 @@ caption entry. Three methods are overridden in a subclass:
 * ``get_last_video_id``: never raises, and accepts the newest content row
   only when it shows this caption and its video id is new: it was not in the
   content list read in a second tab just before the Post click, and no
-  earlier submission in the journal recorded it.
+  earlier submission in the journal recorded it (as ``post_id`` or in a
+  ``post_url``). If that list showed no rows, the URL is not reported.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ POST_BUTTON_WAIT_SEC = 60.0
 CONFIRM_WINDOW_SEC = 180.0
 POLL_INTERVAL_SEC = 1.0
 TABLE_WAIT_MS = 30_000
-SNAPSHOT_WAIT_MS = 30_000
+SNAPSHOT_WAIT_SEC = 30.0  # one deadline for loading the pre-Post content tab and seeing a row
 SNAPSHOT_MAX_ROWS = 30
 NEW_ROW_WAIT_SEC = 30.0
 UPLOAD_PHASE_SHARE = 0.6
@@ -61,11 +62,25 @@ def _video_id(href: str | None) -> str | None:
 
 
 def journal_tiktok_post_ids(settings: Settings) -> set[str]:
-    """TikTok post ids already recorded by earlier submissions."""
+    """TikTok post ids already recorded by earlier submissions.
+
+    Includes ids found by this adapter (``post_id``) and ids in post URLs that a
+    human recorded with ``submissions resolve`` (``post_url`` only).
+    """
     ids: set[str] = set()
     for record in Journal(settings).list_records(limit=None):
-        if record.get("platform") == "tiktok" and record.get("post_id"):
+        if record.get("platform") != "tiktok":
+            continue
+        if record.get("post_id"):
             ids.add(str(record["post_id"]))
+        resolution = record.get("resolution")
+        urls = [record.get("post_url")]
+        if isinstance(resolution, dict):
+            urls.append(resolution.get("post_url"))
+        for url in urls:
+            video_id = _video_id(url) if isinstance(url, str) else None
+            if video_id:
+                ids.add(video_id)
     return ids
 
 
@@ -142,26 +157,48 @@ def make_tiktok_class(base: type) -> type:
                 return
 
         async def _snapshot_existing_posts(self, page) -> None:
-            """Read the content list in a second tab before Post (read-only, never fatal)."""
+            """Read the content list in a second tab before Post (read-only, never fatal).
+
+            Loading the tab and waiting for its first row share one deadline of
+            ``SNAPSHOT_WAIT_SEC``. TikTok Studio can show the table before its rows
+            arrive, so a list without rows is treated as unknown (``None``), never
+            as "the account has no posts".
+            """
             snapshot = None
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + SNAPSHOT_WAIT_SEC
+
+            def remaining_ms() -> int:
+                return max(1, int((deadline - loop.time()) * 1000))
+
+            step = "load the TikTok Studio content page"
             try:
                 snapshot = await page.context.new_page()
-                await snapshot.goto(CONTENT_URL_PREFIX, wait_until="domcontentloaded", timeout=SNAPSHOT_WAIT_MS)
-                await snapshot.wait_for_selector(TABLE_SELECTOR, timeout=SNAPSHOT_WAIT_MS)
+                await snapshot.goto(CONTENT_URL_PREFIX, wait_until="domcontentloaded", timeout=remaining_ms())
+                step = "see a post row"
                 links = snapshot.locator(ROW_LINK_SELECTOR)
+                await links.first.wait_for(state="attached", timeout=remaining_ms())
+                step = "read the post rows"
                 count = min(await links.count(), SNAPSHOT_MAX_ROWS)
                 ids: set[str] = set()
                 for index in range(count):
                     video_id = _video_id(await links.nth(index).get_attribute("href"))
                     if video_id:
                         ids.add(video_id)
-                self.mcp_existing_ids = ids
-                self._evidence(f"TikTok Studio listed {len(ids)} existing post(s) before the Post click")
+                if ids:
+                    self.mcp_existing_ids = ids
+                    self._evidence(f"TikTok Studio listed {len(ids)} existing post(s) before the Post click")
+                else:
+                    self.mcp_existing_ids = None
+                    self._evidence(
+                        "TikTok Studio post rows before the Post click had no video ids; "
+                        "the post URL will not be reported"
+                    )
             except Exception as exc:
                 self.mcp_existing_ids = None
                 self._evidence(
-                    f"could not read existing TikTok Studio posts before the Post click ({type(exc).__name__}); "
-                    "the post URL will not be reported"
+                    f"could not read existing TikTok Studio posts before the Post click: did not {step} "
+                    f"within {SNAPSHOT_WAIT_SEC:.0f} s ({type(exc).__name__}); the post URL will not be reported"
                 )
             finally:
                 if snapshot is not None:

@@ -100,12 +100,70 @@ class TikTokPostTests(TikTokAdapterTestCase):
             video_sha256="0" * 64, fingerprint="f" * 64, caption_preview=TITLE, warnings=[],
         )
         journal.finish(earlier, "published", "earlier post", post_id="7312345678901234567")
-        self.scenario.rows_before = []
         self.scenario.rows = [(ROW_HREF, TITLE)]
         result = self.publish()
         self.assertEqual(result["status"], "published")
         self.assertIsNone(result["post_url"])
-        self.assertTrue(any("already existed" in e for e in result["verification"]["evidence"]))
+        self.assertIn("newest row 7312345678901234567 already existed before this submission",
+                      result["verification"]["evidence"])
+
+    def test_post_url_resolved_by_human_not_reported(self):
+        # A human resolved an earlier unconfirmed record with a URL; the record has no post_id.
+        journal = Journal(self.env.settings)
+        earlier = journal.create(
+            platform="tiktok", account="default", video_path=self.env.root / "other.mp4",
+            video_sha256="0" * 64, fingerprint="f" * 64, caption_preview=TITLE, warnings=[],
+        )
+        journal.finish(earlier, "unconfirmed", "no redirect", retry_safe=False)
+        resolved = journal.resolve(earlier["submission_id"], "published",
+                                   post_url="https://www.tiktok.com" + ROW_HREF)
+        self.assertNotIn("post_id", {k for k, v in resolved.items() if v})
+        self.assertIn("7312345678901234567", tiktok.journal_tiktok_post_ids(self.env.settings))
+        self.scenario.rows = [(ROW_HREF, TITLE)]
+        result = self.publish()
+        self.assertEqual(result["status"], "published")
+        self.assertIsNone(result["post_url"])
+        self.assertIn("newest row 7312345678901234567 already existed before this submission",
+                      result["verification"]["evidence"])
+
+    def test_snapshot_rows_rendering_late_are_waited_for(self):
+        # The table mounts before its rows; counting right away would see no existing posts.
+        old = ("/@me/video/7300000000000000099", f"{TITLE}\nlast week's run\nPublic")
+        self.scenario.rows_before = [old]
+        self.scenario.rows = [old]
+        self.scenario.snapshot_rows_late = True
+        result = self.publish()
+        self.assertEqual(result["status"], "published")
+        self.assertIsNone(result["post_url"])
+        self.assertIn("TikTok Studio listed 1 existing post(s) before the Post click",
+                      result["verification"]["evidence"])
+        self.assertIn("newest row 7300000000000000099 already existed before this submission",
+                      result["verification"]["evidence"])
+
+    def test_snapshot_without_rows_treated_as_unknown(self):
+        # No rows before the click is not proof of "no posts": the URL is not reported.
+        self.matching_row()
+        self.scenario.rows_before = []
+        result = self.publish()
+        self.assertEqual(result["status"], "published")
+        self.assertIsNone(result["post_url"])
+        self.assertEqual(result["message"], "published, URL not found; check TikTok Studio")
+        self.assertEqual(self.page.post_clicks, 1)
+        evidence = result["verification"]["evidence"]
+        self.assertTrue(any("did not see a post row" in e for e in evidence), evidence)
+        self.assertIn("post URL not looked up: no list of existing posts from before the Post click", evidence)
+
+    def test_snapshot_load_and_row_wait_share_one_deadline(self):
+        self.matching_row()
+        self.scenario.snapshot_load_delay = 0.15
+        with mock.patch.object(tiktok, "SNAPSHOT_WAIT_SEC", 0.2):
+            result = self.publish()
+        self.assertEqual(result["status"], "published")
+        snapshot = self.page.context.pages[0]
+        self.assertEqual(len(snapshot.goto_timeouts), 1)
+        self.assertLessEqual(snapshot.goto_timeouts[0], 200)
+        self.assertEqual(len(snapshot.wait_timeouts), 1)
+        self.assertLess(snapshot.wait_timeouts[0], 100)
 
     def test_snapshot_unavailable_published_without_url(self):
         self.matching_row()

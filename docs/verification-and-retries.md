@@ -75,7 +75,9 @@ reads links inside the post-publish dialog.
 `published` means YouTube Studio showed its post-publish dialog for this upload. YouTube can still
 be processing the video, and it decides on its own whether the video appears as a Short. The
 dialog selectors are YouTube Studio element names; if YouTube renames them, results degrade to
-`unconfirmed`, never to a false `published`.
+`unconfirmed`, never to a false `published`. They have not been tested against live YouTube
+Studio yet, so check the first real YouTube publish by hand (see
+[troubleshooting.md](troubleshooting.md#youtube-processing-delays-and-shorts-classification)).
 
 ### Instagram Reels
 
@@ -108,8 +110,11 @@ TikTok redirects, which is an automatic re-submission, so it is replaced.
    `SOCIAL_UPLOAD_TIMEOUT_SEC` (900 s by default). Running out of time is `failed`.
 2. `click_publish`: waits up to 60 s for the Post button to be visible and enabled (otherwise
    `failed`). It then opens TikTok Studio's content list in a second tab of the same browser,
-   records the video ids already listed there (read-only, up to 30 s, never fatal) and closes the
-   tab. Then it journals `submitting`, clicks Post once, and polls once per second for up to 180 s
+   waits for the first post row, records the video ids listed there and closes the tab. Loading
+   the tab and waiting for the first row share one 30 s deadline. This step is read-only and never
+   fatal. If no row appears within that time, the list counts as unknown rather than as "the
+   account has no posts", because TikTok Studio can show the table before its rows load. Then it
+   journals `submitting`, clicks Post once, and polls once per second for up to 180 s
    for the browser to reach `https://www.tiktok.com/tiktokstudio/content`. If TikTok shows its
    "Continue to post?" dialog, "Post now" is clicked at most once. The redirect is the
    confirmation. No redirect within 180 s is `unconfirmed`.
@@ -117,14 +122,16 @@ TikTok redirects, which is an automatic re-submission, so it is replaced.
    30 s because the new post is often listed a little after the redirect. It takes the row's video
    URL only if all of these hold:
    - the row's video id was not in the list read before the Post click;
-   - no earlier submission in the journal recorded that TikTok post id;
+   - no earlier submission in the journal recorded that TikTok post id, either as its `post_id`
+     or in a `post_url` (including a URL a human recorded with `submissions resolve`);
    - the row text contains the first 30 characters of the title (case-insensitive, whitespace
      collapsed).
 
    Otherwise `post_url` stays `null` and the message is
    "published, URL not found; check TikTok Studio". This also happens when the list of existing
-   posts could not be read before the click: without it, an older post with the same title could
-   be reported as the new one, and a wrong URL is worse than none.
+   posts could not be read before the click or showed no rows: without it, an older post with the
+   same title could be reported as the new one, and a wrong URL is worse than none. The cost is
+   that the very first post of an account never gets a URL.
 
 Errors raised by upstream after the redirect still give `published`.
 
@@ -184,7 +191,8 @@ it.
   upload is stopped and the result is `failed` if the submit click had not happened and
   `unconfirmed` if it had.
 - Internal limits: TikTok upload phase 60 % of the timeout, TikTok Post button 60 s, TikTok
-  existing-post list 30 s, TikTok redirect 180 s, TikTok new content row 30 s, YouTube Publish
+  existing-post list 30 s in total (tab load and first row), TikTok redirect 180 s, TikTok new
+  content row 30 s, YouTube Publish
   button 15 s, YouTube post-publish dialog 30 s, YouTube dialog link 5 s.
 - If the MCP client cancels the call or its tool timeout expires, the server receives a
   cancellation and writes the terminal record the same way (`failed` before the click,

@@ -132,9 +132,10 @@ Example input: `title="Morning run"`, `description="5 km before work."`,
   ```
 
 - The post URL is read from TikTok Studio only if the newest post is new (its id was not listed
-  in TikTok Studio before the Post click and no earlier journal record has it) and shows the first
-  30 characters of the title (compared case-insensitively with whitespace collapsed). Otherwise
-  `post_url` is `null`.
+  in TikTok Studio before the Post click and no earlier journal record has it as `post_id` or in
+  `post_url`) and shows the first 30 characters of the title (compared case-insensitively with
+  whitespace collapsed). Otherwise `post_url` is `null`. It is also `null` when TikTok Studio
+  listed no posts before the click, so an account's first post never gets a URL.
 
 `caption_preview` in every result shows the text that was built for the platform.
 
