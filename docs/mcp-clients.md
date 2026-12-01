@@ -7,7 +7,7 @@ background daemon: the process lives only as long as the client session.
 Use the absolute path of the server binary that `uv sync` created:
 
 ```
-/ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp
+/ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp
 ```
 
 `scripts/setup.sh` prints this path and the registration commands below with the path filled in.
@@ -39,7 +39,7 @@ below the client timeout. If you raise one, raise the other too.
 Register the server (this writes `[mcp_servers.social-upload]` to `~/.codex/config.toml`):
 
 ```sh
-codex mcp add social-upload -- /ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp
+codex mcp add social-upload -- /ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp
 ```
 
 Environment variables can be passed with `--env`, for example:
@@ -47,7 +47,7 @@ Environment variables can be passed with `--env`, for example:
 ```sh
 codex mcp add social-upload \
   --env SOCIAL_UPLOAD_HOME=/Users/you/.social-upload-mcp \
-  -- /ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp
+  -- /ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp
 ```
 
 `codex mcp add` does not set timeouts. Open `~/.codex/config.toml` and add the two timeout
@@ -55,7 +55,7 @@ lines under the new table:
 
 ```toml
 [mcp_servers.social-upload]
-command = "/ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp"
+command = "/ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp"
 args = []
 startup_timeout_sec = 30
 tool_timeout_sec = 1800
@@ -82,7 +82,7 @@ To remove it: `codex mcp remove social-upload`.
 Register the server for your user (all projects):
 
 ```sh
-claude mcp add --scope user social-upload -- /ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp
+claude mcp add --scope user social-upload -- /ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp
 ```
 
 Other scopes:
@@ -143,7 +143,7 @@ handshake, so agents in other directories get the same rules.
   captures in its own logs (for Claude Code, start it with `claude --debug` to see them).
   Upstream uploader logs are also written to `SOCIAL_UPLOAD_HOME/logs/`.
 - "Cannot start" or the server shows as failed: run
-  `/ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp` in a terminal. It should
+  `/ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp` in a terminal. It should
   wait silently for input (press Ctrl-C to stop). An import error means `uv sync` did not run.
 - Startup timeout: raise `startup_timeout_sec` (Codex). The server imports only `fastmcp` at
   startup; browser libraries and upstream code load on the first tool call.

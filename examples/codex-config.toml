@@ -6,14 +6,14 @@
 # the call would time out mid-upload and the submission would end up 'unconfirmed'.
 
 [mcp_servers.social-upload]
-command = "/ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp"
+command = "/ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp"
 args = []
 startup_timeout_sec = 30
 tool_timeout_sec = 1800
 
 # Alternative that starts the server through uv instead of the .venv binary:
 # command = "uv"
-# args = ["run", "--directory", "/ABSOLUTE/PATH/TO/MCP-video-updater", "social-upload-mcp"]
+# args = ["run", "--directory", "/ABSOLUTE/PATH/TO/social-upload-mcp", "social-upload-mcp"]
 
 # Optional environment for the server process. Uncomment the table and the lines you need.
 # [mcp_servers.social-upload.env]

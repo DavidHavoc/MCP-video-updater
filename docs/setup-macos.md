@@ -30,8 +30,8 @@ check as its `host` item.
 ## Install
 
 ```sh
-git clone --recurse-submodules https://github.com/DavidHavoc/MCP-video-updater.git
-cd MCP-video-updater
+git clone --recurse-submodules https://github.com/DavidHavoc/social-upload-mcp.git
+cd social-upload-mcp
 scripts/setup.sh
 ```
 

@@ -34,8 +34,8 @@ Details: [docs/setup-macos.md](docs/setup-macos.md).
 ### 1. Install
 
 ```sh
-git clone --recurse-submodules https://github.com/DavidHavoc/MCP-video-updater.git
-cd MCP-video-updater
+git clone --recurse-submodules https://github.com/DavidHavoc/social-upload-mcp.git
+cd social-upload-mcp
 scripts/setup.sh
 ```
 
@@ -60,7 +60,7 @@ Details: [docs/login-and-sessions.md](docs/login-and-sessions.md).
 ### 3. Register with Codex CLI
 
 ```sh
-codex mcp add social-upload -- /ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp
+codex mcp add social-upload -- /ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp
 ```
 
 Then add the timeouts under `[mcp_servers.social-upload]` in `~/.codex/config.toml`:
@@ -76,7 +76,7 @@ Codex's default tool timeout is 60 s, which is too short for uploads. Example:
 ### 4. Register with Claude Code
 
 ```sh
-claude mcp add --scope user social-upload -- /ABSOLUTE/PATH/TO/MCP-video-updater/.venv/bin/social-upload-mcp
+claude mcp add --scope user social-upload -- /ABSOLUTE/PATH/TO/social-upload-mcp/.venv/bin/social-upload-mcp
 ```
 
 Then set the tool timeout (milliseconds) in `~/.claude/settings.json`:
@@ -151,6 +151,7 @@ uv run python -m unittest discover -s tests -v
 
 ## Credits and license
 
-The browser upload code is [dreammis/social-auto-upload](https://github.com/dreammis/social-auto-upload),
-used unmodified as a git submodule under its MIT license. This repository does not include a
-separate license file; `pyproject.toml` declares the package license as MIT.
+This project is released under the [MIT License](LICENSE).
+
+The browser upload code is used as a git submodule under its own MIT license.
+[dreammis/social-auto-upload](https://github.com/dreammis/social-auto-upload)
