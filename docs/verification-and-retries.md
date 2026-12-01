@@ -106,8 +106,10 @@ Adapter: `src/social_upload_mcp/platforms/tiktok.py`. It subclasses upstream `Ti
 overrides three methods. Upstream's own `click_publish` re-clicks Post every few seconds until
 TikTok redirects, which is an automatic re-submission, so it is replaced.
 
-1. `detect_upload_status`: upstream's wait for the file upload, bounded to 60 % of
-   `SOCIAL_UPLOAD_TIMEOUT_SEC` (900 s by default). Running out of time is `failed`.
+1. `detect_upload_status`: polls for the file upload to finish using the upstream Post button
+   check and can re-select the file after a pre-submit upload error. The adapter propagates
+   cancellation and limits this phase to 60 % of `SOCIAL_UPLOAD_TIMEOUT_SEC` (900 s by default).
+   Running out of time is `failed`.
 2. `click_publish`: waits up to 60 s for the Post button to be visible and enabled (otherwise
    `failed`). It then opens TikTok Studio's content list in a second tab of the same browser,
    waits for the first post row, records the video ids listed there and closes the tab. Loading
